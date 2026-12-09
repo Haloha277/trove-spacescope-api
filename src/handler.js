@@ -6,7 +6,7 @@ const PROVIDERS = {
   images: "https://images-api.nasa.gov",
   tap: "https://exoplanetarchive.ipac.caltech.edu/TAP/sync",
   news: "https://api.spaceflightnewsapi.net/v4",
-  launches: "https://ll.thespacedevs.com/2.3.0"
+  launches: "https://ll.thespacedevs.com/2.3.0/json"
 };
 const MAX_LIMIT = 50;
 const TIMEOUT_MS = 8000;
@@ -105,20 +105,41 @@ function pick(object, keys) {
   }
   return null;
 }
+function stripHtml(value) {
+  if (typeof value !== "string") return value;
+  return value
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#8211;/g, "–")
+    .replace(/&#039;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\\s+/g, " ")
+    .trim();
+}
+function secureLinks(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map(link => ({
+    ...link,
+    href: typeof link.href === "string" ? link.href.replace(/^http:/i, "https:") : link.href
+  }));
+}
 function normalizeApod(record) {
   return {
     date: pick(record, ["date"]),
     title: pick(record, ["title"]),
-    explanation: pick(record, ["explanation"]),
+    explanation: stripHtml(pick(record, ["explanation"])),
     media_type: pick(record, ["media_type"]) || "image",
     image_url: pick(record, ["hdurl"]),
     article_url: pick(record, ["permalink", "url"]),
     url: pick(record, ["url"]),
     hdurl: pick(record, ["hdurl"]),
     alt: pick(record, ["alt"]),
-    copyright: pick(record, ["copyright"]),
-    basic_html_url: pick(record, ["basic_html_url"]),
-    source_record: record
+    credit: stripHtml(pick(record, ["credit"])),
+    copyright: stripHtml(pick(record, ["copyright"])),
+    basic_html_url: pick(record, ["basic_html_url"])
   };
 }
 async function getApod(url) {
@@ -151,7 +172,11 @@ async function searchMedia(url) {
   const q = clean(url.searchParams.get("q"), "q", 120);
   if (!q) throw new ApiError(400, "BAD_REQUEST", "q is required.");
   const limit = limitOf(url.searchParams.get("limit"));
-  const page = offsetOf(url.searchParams.get("page"));
+  const pageValue = url.searchParams.get("page");
+  const page = pageValue == null || pageValue === "" ? 1 : Number(pageValue);
+  if (!Number.isInteger(page) || page < 1 || page > 100) {
+    throw new ApiError(400, "BAD_REQUEST", "page must be an integer between 1 and 100.");
+  }
   const mediaType = url.searchParams.get("media_type");
   if (mediaType && !["image", "video", "audio"].includes(mediaType)) {
     throw new ApiError(400, "BAD_REQUEST", "media_type must be image, video, or audio.");
@@ -160,10 +185,12 @@ async function searchMedia(url) {
   if (mediaType) params.set("media_type", mediaType);
   const raw = await fetchJson(PROVIDERS.images + "/search?" + params, "NASA Image and Video Library");
   const collection = raw.collection || {};
+  const items = (collection.items || []).map(item => ({ ...item, links: secureLinks(item.links) }));
   return {
-    items: collection.items || [],
+    items,
     metadata: collection.metadata || {},
-    links: collection.links || [],
+    links: secureLinks(collection.links),
+    page,
     source: "NASA Image and Video Library",
     attribution: "NASA"
   };
@@ -172,6 +199,12 @@ async function getMediaResource(id, kind) {
   const safeId = clean(id, "id", 180);
   const endpoint = kind === "assets" ? "asset" : "metadata";
   const raw = await fetchJson(PROVIDERS.images + "/" + endpoint + "/" + encodeURIComponent(safeId), "NASA Image and Video Library");
+  if (raw.collection && Array.isArray(raw.collection.items)) {
+    raw.collection.items = raw.collection.items.map(item => ({
+      ...item,
+      href: typeof item.href === "string" ? item.href.replace(/^http:/i, "https:") : item.href
+    }));
+  }
   return { ...raw, source: "NASA Image and Video Library", attribution: "NASA" };
 }
 function escapeAdql(value) {
