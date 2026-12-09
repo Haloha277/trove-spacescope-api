@@ -6,7 +6,7 @@ const PROVIDERS = {
   images: "https://images-api.nasa.gov",
   tap: "https://exoplanetarchive.ipac.caltech.edu/TAP/sync",
   news: "https://api.spaceflightnewsapi.net/v4",
-  launches: "https://ll.thespacedevs.com/2.3.0/json"
+  launches: "https://ll.thespacedevs.com/2.3.0"
 };
 const MAX_LIMIT = 50;
 const TIMEOUT_MS = 8000;
@@ -250,7 +250,7 @@ async function getLaunches(kind, url) {
   const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   const search = clean(url.searchParams.get("search"), "search", 100);
   if (search) params.set("search", search);
-  const raw = await fetchJson(PROVIDERS.launches + "/launch/" + kind + "/?" + params, "Launch Library 2");
+  const raw = await fetchJson(PROVIDERS.launches + "/launches/" + kind + "/?format=json&" + params, "Launch Library 2");
   return { ...raw, source: "Launch Library 2 by The Space Devs", attribution: "The Space Devs (Launch Library 2)" };
 }
 async function getNewsCollection(kind, url) {
