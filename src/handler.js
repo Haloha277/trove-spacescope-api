@@ -107,13 +107,17 @@ function pick(object, keys) {
 }
 function normalizeApod(record) {
   return {
-    date: pick(record, ["date", "apod_date", "published", "post_date"]),
-    title: pick(record, ["title", "post_title", "name"]),
-    explanation: pick(record, ["explanation", "description", "content", "excerpt"]),
-    url: pick(record, ["url", "image_url", "media_url", "guid"]),
-    hdurl: pick(record, ["hdurl", "hd_url"]),
-    media_type: pick(record, ["media_type", "type"]) || "image",
-    copyright: pick(record, ["copyright", "credit", "author"]),
+    date: pick(record, ["date"]),
+    title: pick(record, ["title"]),
+    explanation: pick(record, ["explanation"]),
+    media_type: pick(record, ["media_type"]) || "image",
+    image_url: pick(record, ["hdurl"]),
+    article_url: pick(record, ["permalink", "url"]),
+    url: pick(record, ["url"]),
+    hdurl: pick(record, ["hdurl"]),
+    alt: pick(record, ["alt"]),
+    copyright: pick(record, ["copyright"]),
+    basic_html_url: pick(record, ["basic_html_url"]),
     source_record: record
   };
 }
@@ -122,16 +126,26 @@ async function getApod(url) {
   const start = url.searchParams.get("start_date");
   const end = url.searchParams.get("end_date");
   if (date && (start || end)) throw new ApiError(400, "BAD_REQUEST", "Use date or start_date/end_date, not both.");
-  const params = new URLSearchParams();
-  if (date) params.set("date", dateOf(date, "date"));
-  if (start) params.set("start_date", dateOf(start, "start_date"));
-  if (end) params.set("end_date", dateOf(end, "end_date"));
-  if (start && !end) throw new ApiError(400, "BAD_REQUEST", "end_date is required with start_date.");
-  if (start && end && start > end) throw new ApiError(400, "BAD_REQUEST", "start_date must not be later than end_date.");
-  const raw = await fetchJson(PROVIDERS.apod + (params.size ? "?" + params : ""), "NASA APOD");
+  const page = Math.max(1, offsetOf(url.searchParams.get("page")) || 1);
+  const requestedLimit = limitOf(url.searchParams.get("limit"), start ? 25 : 1);
+  const perPage = Math.min(requestedLimit, 25);
+  let raw;
+  if (date) {
+    const validDate = dateOf(date, "date");
+    const legacyCode = validDate.slice(2, 4) + validDate.slice(5, 7) + validDate.slice(8, 10);
+    raw = await fetchJson(PROVIDERS.apod + "/" + legacyCode, "NASA APOD");
+  } else {
+    const params = new URLSearchParams({ page: String(page), per_page: String(perPage) });
+    if (start) params.set("date_from", dateOf(start, "start_date").slice(2).replaceAll("-", ""));
+    if (end) params.set("date_to", dateOf(end, "end_date").slice(2).replaceAll("-", ""));
+    if (start && !end) throw new ApiError(400, "BAD_REQUEST", "end_date is required with start_date.");
+    if (end && !start) throw new ApiError(400, "BAD_REQUEST", "start_date is required with end_date.");
+    if (start && end && start > end) throw new ApiError(400, "BAD_REQUEST", "start_date must not be later than end_date.");
+    raw = await fetchJson(PROVIDERS.apod + "?" + params, "NASA APOD");
+  }
   const records = Array.isArray(raw) ? raw : [raw];
   const items = records.map(normalizeApod);
-  return { items, count: items.length, source: "NASA Astronomy Picture of the Day", attribution: "NASA" };
+  return { items, count: items.length, page, per_page: perPage, source: "NASA Astronomy Picture of the Day", attribution: "NASA" };
 }
 async function searchMedia(url) {
   const q = clean(url.searchParams.get("q"), "q", 120);
@@ -167,26 +181,31 @@ async function getExoplanets(url) {
   const search = clean(url.searchParams.get("search"), "search", 80);
   const limit = limitOf(url.searchParams.get("limit"), 25);
   const offset = offsetOf(url.searchParams.get("offset"));
-  let query = "select pl_name,hostname,discoverymethod,disc_year,pl_orbper,pl_rade,pl_bmasse,sy_dist,ra,dec from pscomppars";
+  if (offset > 1000) throw new ApiError(400, "BAD_REQUEST", "offset cannot exceed 1000 for the Exoplanet Archive.");
+  const top = offset + limit + 1;
+  let query = "select top " + top + " pl_name,hostname,discoverymethod,disc_year,pl_orbper,pl_rade,pl_masse,pl_massj,sy_dist,ra,dec from pscomppars";
   if (search) {
     const term = escapeAdql(search);
     query += " where lower(pl_name) like lower('%" + term + "%') or lower(hostname) like lower('%" + term + "%')";
   }
-  query += " order by disc_year desc nulls last offset " + offset + " limit " + limit;
+  query += " order by disc_year desc";
   const params = new URLSearchParams({ query, format: "json" });
   const raw = await fetchJson(PROVIDERS.tap + "?" + params, "NASA Exoplanet Archive");
+  const rows = Array.isArray(raw) ? raw : [];
+  const items = rows.slice(offset, offset + limit);
   return {
-    items: Array.isArray(raw) ? raw : [],
-    count: Array.isArray(raw) ? raw.length : 0,
+    items,
+    count: items.length,
     limit,
     offset,
+    has_more: rows.length > offset + limit,
     source: "NASA Exoplanet Archive",
     attribution: "NASA Exoplanet Archive / Caltech-IPAC"
   };
 }
 async function getExoplanet(name) {
   const term = escapeAdql(clean(name, "name", 120));
-  const query = "select pl_name,hostname,discoverymethod,disc_year,pl_orbper,pl_rade,pl_radj,pl_bmasse,pl_bmassj,pl_eqt,pl_insol,sy_dist,sy_snum,sy_pnum,ra,dec from pscomppars where lower(pl_name)=lower('" + term + "')";
+  const query = "select pl_name,hostname,discoverymethod,disc_year,pl_orbper,pl_rade,pl_radj,pl_masse,pl_massj,pl_eqt,pl_insol,sy_dist,sy_snum,sy_pnum,ra,dec from pscomppars where lower(pl_name)=lower('" + term + "')";
   const params = new URLSearchParams({ query, format: "json" });
   const raw = await fetchJson(PROVIDERS.tap + "?" + params, "NASA Exoplanet Archive");
   if (!Array.isArray(raw) || raw.length === 0) throw new ApiError(404, "NOT_FOUND", "No matching exoplanet was found.");
